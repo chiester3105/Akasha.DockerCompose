@@ -1,0 +1,112 @@
+networks:
+  akasha-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  kafka-data:
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: akasha-postgres
+    environment:
+      POSTGRES_USER: akasha
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: akasha
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - akasha-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U akasha"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  #ui panel for postgres
+  adminer:
+    image: adminer:latest
+    container_name: akasha-adminer
+    ports:
+      - "8080:8080"
+    networks:
+      - akasha-net
+    depends_on:
+      - postgres
+
+  kafka:
+    image: apache/kafka:latest
+    container_name: akasha-kafka
+    ports:
+      - "9092:9092"
+    environment:
+      # kraft
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+
+      #listeners
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      #extra
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xmx512M -Xms512M"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - akasha-net
+    restart: unless-stopped
+
+  #nuclear option server
+  game_server_1:
+    build:
+      context: ./game_server
+      dockerfile: Dockerfile
+    container_name: game_server_1
+    volumes:
+      - ./BepInEx:/home/steam/Steam/steamapps/common/NuclearOptionServer/BepInEx
+    ports:
+      - "7777:7777/udp"
+      - "7778:7778/udp"
+      - "8888:8888/udp" #direct udp connection to server via dual socket
+      - "27015:27015/udp"
+    networks:
+      - akasha-net
+    environment:
+      KAFKA__BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA__TOPIC: match-results
+      SERVER_ID: 1
+      UDP__PORT: 8888
+    depends_on:
+      - kafka
+
+  #kafka consumer
+  akasha-consumer:
+    image: ghcr.io/chiester3105/akasha.consumergo/akasha-consumer-go:sha-8153188
+    container_name: akasha-consumer
+    environment:
+      POSTGRES_DSN: postgres://akasha:${POSTGRES_PASSWORD}@postgres:5432/akasha?sslmode=disable
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC: match-results
+      KAFKA_GROUP_ID: akasha-group
+    networks:
+      - akasha-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    restart: unless-stopped
+
+  #akasha-api:
+  #image:
